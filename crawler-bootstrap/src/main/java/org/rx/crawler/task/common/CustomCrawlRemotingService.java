@@ -15,7 +15,7 @@ import org.rx.crawler.task.tb.TbPromotionUrlTask;
 import org.rx.net.http.HttpClientCookieJar;
 import org.rx.net.rpc.Remoting;
 import org.rx.net.rpc.RemotingEventArgs;
-import org.rx.net.transport.TcpServer;
+import org.rx.net.transport.core.TransportServer;
 import org.rx.util.BeanMapper;
 import org.springframework.stereotype.Service;
 
@@ -39,7 +39,7 @@ public class CustomCrawlRemotingService implements CustomCrawlRemotingContract {
     private final TbPromotionUrlTask tbPromotionUrlTask;
     private final BrowserProfileManager profileManager;
     private final HttpClientCookieJar cookieJar;
-    private TcpServer remotingServer;
+    private TransportServer remotingServer;
 
     @PostConstruct
     public void init() {

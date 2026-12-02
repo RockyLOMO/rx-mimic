@@ -57,7 +57,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: RockyLOMO/rxlib
-          ref: f831f76cde8257d8a33188ab37f315c72c456b43
+          ref: 10559bf44a2fa2a31f016748d95405733946ddec
           path: dependency-source/rxlib
           persist-credentials: false
       - name: Set up dependency JDK 8
