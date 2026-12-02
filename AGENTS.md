@@ -76,7 +76,8 @@
 - 改任务流程后补充单测或验证记录。
 - 关键抓取变更后至少一次本地集成验证。
 - 京东现行说明只维护 `docs/jd.md`，淘宝现行说明只维护 `docs/tb.md`。历史验收、方案和专题笔记放 `docs/reference/`，不要写回现行说明。
-- 更新 `pom.xml` 或代码后，若存在 `../xiaofan`，须构建 `crawler-api` 并更新到 xiaofan：
-  1. `mvn -B -pl crawler-api -am -Dmaven.test.skip=true jar`
-  2. 复制 `crawler-api/target/crawler-api-1.0.jar` → `../xiaofan/xiaofan-bootstrap/lib/org/rx/crawler-api/1.0/crawler-api-1.0.jar`
-  3. 在 `../xiaofan`：`mvn install:install-file -Dfile=xiaofan-bootstrap/lib/org/rx/crawler-api/1.0/crawler-api-1.0.jar -DgroupId=org.rx -DartifactId=crawler-api -Dversion=1.0 -Dpackaging=jar`
+- 更新 `pom.xml` 或代码后，若存在 `../xiaofan`，须构建 `crawler-api` 并同步到 xiaofan：
+  1. 本仓库：`mvn -B -pl crawler-api -am -Dmaven.test.skip=true package`，产物 `crawler-api/target/crawler-api-1.0.jar`（`jar` 不是生命周期阶段）
+  2. 覆盖 `../xiaofan/xiaofan-fanli-bootstrap/lib/org/rx/crawler-api/1.0/crawler-api-1.0.jar` 并核对 SHA-256 一致；`xiaofan-bootstrap/` 是改名前的旧目录，不要再往那里拷
+  3. 同目录的 `crawler-api-1.0.pom` 保持为无 `<parent>` 的独立 pom：xiaofan 和 CI 都解析不到 `org.rx:rx-mimic`，带上 parent 会让 xiaofan-fanli-bootstrap 的依赖解析失败
+  4. 在 `../xiaofan` 验证 `mvn -B -pl xiaofan-fanli-bootstrap -am -Dmaven.test.skip=true compile`；不需要 `install:install-file`，该模块的 `projRepo` 直接指向 `lib/`，CI 也是把 `lib/` 拷进本地仓库

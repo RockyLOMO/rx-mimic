@@ -49,7 +49,7 @@ Content-Type: application/json
 
 其它 v1：订单见 [order.md](order.md)，价格见 [price-watch.md](price-watch.md)。返现队列是 `GET/PUT /api/v1/cashback/queue`，设备号用 `X-Device-Id` 或 `deviceId`。
 
-Java 调用方用 `crawler-api` 的 `AsyncTaskClient`。`await` 超时只结束本次等待，不取消服务端任务。
+Java 调用方用 `crawler-api` 的 `AsyncTaskClient`。`await` 超时只结束本次等待，不取消服务端任务。xiaofan 用它仓库里的副本（`xiaofan-fanli-bootstrap/lib/org/rx/crawler-api/1.0/`），更新方式见 [AGENTS.md](../AGENTS.md)「代码与测试」。
 
 ## 本机脚本
 
