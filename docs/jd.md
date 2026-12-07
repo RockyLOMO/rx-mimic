@@ -15,6 +15,21 @@
 
 联盟入口确认登录墙后，先用 `app.custom.jdUnion.loginKeysFile` 里的账号密码登录并解滑动拼图，再通知人工。滑块自动次数默认 3 次。未登录时浏览器保持打开，默认再等 180 秒，超时 `LOGIN_REQUIRED`。
 
+## 入口页与登录保活
+
+联盟任务先打开入口页，再去各自的页面。入口页默认是 `app.custom.jdUnion.entireUrl`（`https://union.jd.com/entire`）：联盟搜索、转链、订单、降价刷新（`priceRefresh`）都从这里进；`getPromotionUrl` 带 `fast=true` 时入口是推广工作台。订单任务进订单页前会再打开一次 `entire` 点「订单明细」菜单，页面没就绪再直接去 `order`。所以日志里 `entire` 出现得最勤，来源是后台订单同步（间隔见 [订单](order.md)），不是保活。
+
+登录保活由 `app.custom.loginKeepAlive` 控制，默认关闭。开启后每 `fixedDelayMillis`（默认 30 分钟）跑一次，只在 `startTime` 到 `endTime` 之间执行（`application.yml` 里是 17:00–18:00，两个都留空则全天）。京东、淘宝每轮各自从候选里随机挑 `urlsPerRun`（默认 3）个不同的页面，按随机顺序依次打开；页面之间先做一段鼠标、滚动动作，再随机停 2–5 秒；候选不足时全部访问。京东遇到登录墙先自动密码登录，还不行才通知人工；需要人工登录或淘宝滑块过不去时，后面的页面不再访问，浏览器保留。每个页面各占一次后台访问名额，名额不够时提前收尾，已访问的页面都正常仍算保活成功。
+
+候选页面是内置默认加上任务中采集到的链接：
+
+| 平台 | 内置默认（`app.custom` 下的配置项） |
+| --- | --- |
+| 京东 `jd` | `jdUnion.overviewUrl`、`jdUnion.entireUrl`、`jdUnion.orderUrl`、`jdUnion.workbenchUrl` |
+| 淘宝 `tb` | `tbPromotion.homeUrl`、`tbPromotion.promotionGoodsUrl`、`tbPromotion.orderUrl` |
+
+采集在各平台任务执行时进行：收集当前页面上同域名的链接，剔除登录、退出、帮助、客服地址，存进 `loginKeepAlive.urlStorePath`（默认 `./data/keepalive/urls.json`），每平台最多 `maxUrlsPerPlatform`（默认 50）条。京东主站的搜索和详情任务也记在 `jd` 名下，所以京东的候选里会有 `item.jd.com`、`search.jd.com` 这类页面。采集结果排在内置默认之前，满 50 条后，内置默认里不在采集结果中的那几条就选不到了。
+
 ## 任务
 
 | action | 页面 | 本地遗留入口（默认关闭） |

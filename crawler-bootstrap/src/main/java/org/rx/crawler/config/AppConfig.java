@@ -123,6 +123,8 @@ public class AppConfig {
         private long initialDelayMillis = 60000;
         private long fixedDelayMillis = 1800000;
         private int pageTimeoutSeconds = 60;
+        // 每轮保活随机访问的候选页面数；页面之间带拟人停顿。小于 1 时按 1 处理。
+        private int urlsPerRun = 3;
         private boolean harvestEnabled = true;
         private int harvestPerRunCount = 5;
         private int maxUrlsPerPlatform = 50;

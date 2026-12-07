@@ -20,9 +20,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.rx.core.Extends.tryClose;
@@ -149,7 +152,7 @@ public class LoginKeepAliveService {
         addUrl(urls, config.getOrderUrl());
         addUrl(urls, config.getWorkbenchUrl());
         urls = keepAliveUrlStore.getCandidateUrls(JD_PLATFORM, urls);
-        return check(JD_PLATFORM, JD_TASK_TYPE, profileName, pickUrl(urls), config.getLoginWaitSeconds(),
+        return check(JD_PLATFORM, JD_TASK_TYPE, profileName, pickUrls(urls), config.getLoginWaitSeconds(),
                 config.getKeepBrowserOpenSecondsOnLoginRequired(), config.isHeadless(), config.isFingerprintEnabled());
     }
 
@@ -166,7 +169,7 @@ public class LoginKeepAliveService {
         addUrl(urls, config.getPromotionGoodsUrl());
         addUrl(urls, config.getOrderUrl());
         urls = keepAliveUrlStore.getCandidateUrls(TB_PLATFORM, urls);
-        return check(TB_PLATFORM, TB_TASK_TYPE, profileName, pickUrl(urls), config.getLoginWaitSeconds(),
+        return check(TB_PLATFORM, TB_TASK_TYPE, profileName, pickUrls(urls), config.getLoginWaitSeconds(),
                 config.getKeepBrowserOpenSecondsOnLoginRequired(), config.isHeadless(), config.isFingerprintEnabled());
     }
 
@@ -186,18 +189,18 @@ public class LoginKeepAliveService {
                 || (containsAny(text, "扫码登录", "密码登录", "验证码") && containsAny(text, "登录"));
     }
 
-    private LoginKeepAliveResult check(String platform, String taskType, String profileName, String url,
+    private LoginKeepAliveResult check(String platform, String taskType, String profileName, List<String> urls,
             int loginWaitSeconds, int keepBrowserOpenSeconds, boolean headless, boolean fingerprintEnabled) {
         LoginKeepAliveResult result = new LoginKeepAliveResult();
         result.setPlatform(platform);
         result.setTaskType(taskType);
         result.setProfileName(profileName);
-        result.setCheckedUrl(url);
+        result.setCheckedUrl(urls.get(0));
         result.getDiagnostics().put("candidateUrlSource", "harvested+default");
         BrowserProfileManager.ProfileLease lease = null;
         try {
-            if (visitBudget != null) visitBudget.reserve(org.rx.crawler.task.price.PriceCodes.platform(platform),
-                    org.rx.crawler.task.price.ProductVisitBudget.isBackground());
+            // 第一页的名额先占，和以前一样；后面每页在访问前再占。
+            reserveVisit(platform);
             lease = profileManager.acquire(profileName, createBrowserConfig(profileName, headless, fingerprintEnabled));
             Browser browser = lease.getBrowser();
             if (!passBotCheck(browser, profileName)) {
@@ -207,12 +210,48 @@ public class LoginKeepAliveService {
                 log.warn("Login keep-alive skipped, bot check failed, platform={}, profile={}", platform, profileName);
                 return result;
             }
-            browser.navigateUrl(url, Browser.BODY_SELECTOR, appConfig.getCustom().getLoginKeepAlive().getPageTimeoutSeconds());
+            visitPages(browser, platform, taskType, profileName, urls, loginWaitSeconds, keepBrowserOpenSeconds, result, lease);
+            return result;
+        } catch (Exception e) {
+            result.setHealthy(false);
+            result.setStatus(CustomCrawlStatus.FAILED);
+            result.setMessage(e.getMessage());
+            log.warn("Login keep-alive fail, platform={}, profile={}, urls={}, error={}",
+                    platform, profileName, urls, e.getMessage(), e);
+            return result;
+        } finally {
+            tryClose(lease);
+        }
+    }
+
+    private void reserveVisit(String platform) {
+        if (visitBudget != null) visitBudget.reserve(org.rx.crawler.task.price.PriceCodes.platform(platform),
+                org.rx.crawler.task.price.ProductVisitBudget.isBackground());
+    }
+
+    /**
+     * 依次访问本轮选中的候选页面，页面之间留出拟人的停顿和鼠标、滚动动作。
+     * 遇到需要人工登录的页面就停下并保留浏览器，后面的页面不再访问。
+     * 访问名额不够时也提前停下：已访问的页面都正常就算保活成功。
+     */
+    void visitPages(Browser browser, String platform, String taskType, String profileName, List<String> urls,
+            int loginWaitSeconds, int keepBrowserOpenSeconds, LoginKeepAliveResult result,
+            BrowserProfileManager.ProfileLease lease) throws TimeoutException {
+        int pageTimeoutSeconds = appConfig.getCustom().getLoginKeepAlive().getPageTimeoutSeconds();
+        for (int i = 0; i < urls.size(); i++) {
+            String url = urls.get(i);
+            if (i > 0 && !reserveNextVisit(platform, profileName)) {
+                result.getDiagnostics().put("stoppedEarly", "VISIT_BUDGET");
+                break;
+            }
+            browser.navigateUrl(url, Browser.BODY_SELECTOR, pageTimeoutSeconds);
             Extends.sleep(800);
+            // 页面已经打开就算访问过，后面的滑块、登录墙检查失败也要记下来。
+            result.getCheckedUrls().add(url);
             if (TB_PLATFORM.equals(platform) && !clearTbSlider(browser, result, taskType, profileName, url,
                     loginWaitSeconds, keepBrowserOpenSeconds)) {
                 lease.keepOpen(keepBrowserOpenSeconds);
-                return result;
+                return;
             }
             String currentUrl = browser.getCurrentUrl();
             String body = bodySnippet(browser);
@@ -231,7 +270,7 @@ public class LoginKeepAliveService {
                         result.setStatus(CustomCrawlStatus.SUCCESS);
                         result.setMessage("Login keep-alive recovered by password login");
                         log.info("Login keep-alive recovered, platform={}, profile={}", platform, profileName);
-                        return result;
+                        return;
                     }
                 }
                 result.setHealthy(false);
@@ -243,22 +282,37 @@ public class LoginKeepAliveService {
                         keepBrowserOpenSeconds);
                 log.warn("Login keep-alive unhealthy, platform={}, profile={}, url={}, currentUrl={}",
                         platform, profileName, url, currentUrl);
-                return result;
+                return;
             }
-            result.setHealthy(true);
-            result.setStatus(CustomCrawlStatus.SUCCESS);
-            result.setMessage("Login keep-alive healthy");
-            log.info("Login keep-alive healthy, platform={}, profile={}, url={}", platform, profileName, url);
-            return result;
-        } catch (Exception e) {
-            result.setHealthy(false);
-            result.setStatus(CustomCrawlStatus.FAILED);
-            result.setMessage(e.getMessage());
-            log.warn("Login keep-alive fail, platform={}, profile={}, url={}, error={}",
-                    platform, profileName, url, e.getMessage(), e);
-            return result;
-        } finally {
-            tryClose(lease);
+            if (i < urls.size() - 1) {
+                humanDwell(browser, platform + "-keepalive");
+            }
+        }
+        result.setHealthy(true);
+        result.setStatus(CustomCrawlStatus.SUCCESS);
+        result.setMessage(result.getDiagnostics().containsKey("stoppedEarly")
+                ? "Login keep-alive healthy, stopped early on visit budget"
+                : "Login keep-alive healthy");
+        log.info("Login keep-alive healthy, platform={}, profile={}, urls={}", platform, profileName, result.getCheckedUrls());
+    }
+
+    /**
+     * 页面之间的拟人停顿：先在当前页面做一段鼠标、滚动动作，再随机等待，然后才打开下一页。
+     */
+    void humanDwell(Browser browser, String context) {
+        HumanPageNoise.applyRandomNoise(browser, context);
+        HumanPageNoise.applyPacing(2000, 5000);
+    }
+
+    /** 后面页面的访问名额；预算不放行时返回 false，由调用方提前收尾，不算保活失败。 */
+    private boolean reserveNextVisit(String platform, String profileName) {
+        try {
+            reserveVisit(platform);
+            return true;
+        } catch (TaskApiException e) {
+            log.warn("Login keep-alive stops early, visit budget refused the next page, platform={}, profile={}, code={}",
+                    platform, profileName, e.getCode());
+            return false;
         }
     }
 
@@ -317,7 +371,7 @@ public class LoginKeepAliveService {
         entryService.notifyLoginRequired(context);
     }
 
-    private boolean tryJdPasswordLogin(Browser browser) {
+    boolean tryJdPasswordLogin(Browser browser) {
         JdUnionConfig config = appConfig.getCustom().getJdUnion();
         return new JdUnionPasswordLogin().attempt(browser, config, null,
                 candidate -> isLoginUnhealthy(JD_PLATFORM, candidate.getCurrentUrl(), bodySnippet(candidate)));
@@ -329,11 +383,26 @@ public class LoginKeepAliveService {
         }
     }
 
-    private String pickUrl(List<String> urls) {
-        if (urls.isEmpty()) {
+    /** 每轮访问的页面数，来自 app.custom.loginKeepAlive.urlsPerRun，至少 1。 */
+    int urlsPerRun() {
+        AppConfig.LoginKeepAliveConfig config = appConfig.getCustom().getLoginKeepAlive();
+        return config == null || config.getUrlsPerRun() < 1 ? 1 : config.getUrlsPerRun();
+    }
+
+    /**
+     * 从候选页面里随机挑出本轮要访问的页面：去重后整体打乱，取前 urlsPerRun 个；候选不足时全部访问。
+     */
+    List<String> pickUrls(List<String> urls) {
+        if (urls == null || urls.isEmpty()) {
             throw new IllegalStateException("Login keep-alive url is empty");
         }
-        return urls.get(ThreadLocalRandom.current().nextInt(urls.size()));
+        List<String> shuffled = new ArrayList<String>(new LinkedHashSet<String>(urls));
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        for (int i = shuffled.size() - 1; i > 0; i--) {
+            Collections.swap(shuffled, i, random.nextInt(i + 1));
+        }
+        int count = Math.min(urlsPerRun(), shuffled.size());
+        return new ArrayList<String>(shuffled.subList(0, count));
     }
 
     private String bodySnippet(Browser browser) {
