@@ -195,6 +195,35 @@ public class JdUnionPromotionTaskTests {
     }
 
     @Test
+    public void jdCardScriptsReadTheShopNameFromTheShopRowBeforeShopNameKeywords() throws Exception {
+        ObjectMapper objectMapper = new ObjectMapper();
+        AppConfig config = new AppConfig();
+        JdUnionPromotionTask task = new JdUnionPromotionTask(config, new BrowserProfileManager(config),
+                new CrawlEntryService(new BrowserPreflightService()), objectMapper);
+        Browser browser = mock(Browser.class);
+        ArgumentCaptor<String> scriptCaptor = ArgumentCaptor.forClass(String.class);
+        when(browser.<Object>executeScript(scriptCaptor.capture(), org.mockito.ArgumentMatchers.any())).thenReturn(null);
+
+        Method productInfo = JdUnionPromotionTask.class.getDeclaredMethod("readProductInfo", Browser.class, String.class);
+        productInfo.setAccessible(true);
+        productInfo.invoke(task, browser, "100010923570");
+        Method cards = JdUnionPromotionTask.class.getDeclaredMethod("readPromotionCards", Browser.class, int.class);
+        cards.setAccessible(true);
+        cards.invoke(task, browser, 5);
+
+        assertEquals(2, scriptCaptor.getAllValues().size());
+        for (String script : scriptCaptor.getAllValues()) {
+            // Shop names such as 京东大药房 or 京东自营 carry no shop keyword, so the shop row is read by structure.
+            assertTrue(script.contains("function shopName(card){"));
+            assertTrue(script.contains("querySelector('.shop-detail')"));
+            assertTrue(script.contains("getAttribute('title')"));
+            int call = script.indexOf("var store=shopName(card)");
+            assertTrue(call > 0, "shop row must be read first");
+            assertTrue(script.indexOf("旗舰店|专卖店", call) > call, "shop keywords stay as the fallback");
+        }
+    }
+
+    @Test
     public void jdUnionAuthorizedIntegration() throws Exception {
         assumeTrue(Boolean.parseBoolean(System.getProperty("jd.union.integration", "false")));
 

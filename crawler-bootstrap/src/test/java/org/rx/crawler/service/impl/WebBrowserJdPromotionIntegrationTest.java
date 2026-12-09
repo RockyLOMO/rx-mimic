@@ -9,12 +9,15 @@ import org.rx.crawler.config.AppConfig;
 import org.rx.crawler.task.common.BrowserPreflightService;
 import org.rx.crawler.task.common.BrowserProfileManager;
 import org.rx.crawler.task.common.CrawlEntryService;
+import org.rx.crawler.task.common.ProductInfoDto;
 import org.rx.crawler.task.jd.JdUnionConfig;
+import org.rx.crawler.task.jd.JdUnionProductItem;
 import org.rx.crawler.task.jd.JdUnionPromotionTask;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -207,6 +210,75 @@ class WebBrowserJdPromotionIntegrationTest {
             Map<String,String> onlyProduct=ReflectionTestUtils.invokeMethod(task,"readPromotionShortLinks",browser);
             assertEquals("https://u.jd.com/only-product",onlyProduct.get("productUrl"));
             assertFalse(onlyProduct.containsKey("couponUrl"));
+        }
+    }
+
+    @Test
+    void productInfoAndSearchCardsReadTheShopNameFromTheCardShopRow() throws Exception {
+        try (Playwright playwright = Playwright.create(new Playwright.CreateOptions()
+                .setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
+             BrowserContext context = playwright.chromium().launchPersistentContext(profile,
+                     new BrowserType.LaunchPersistentContextOptions().setChannel("chrome").setHeadless(false))) {
+            context.route("**/*", route -> route.fulfill(new Route.FulfillOptions().setStatus(404).setBody("local fixture only")));
+            Page page = context.pages().getFirst();
+            WebBrowser browser = mock(WebBrowser.class, CALLS_REAL_METHODS);
+            WebBrowserConfig settings = new WebBrowserConfig();
+            settings.setHumanActionMinDelayMillis(0); settings.setHumanActionMaxDelayMillis(0);
+            settings.setOperationRandomMinDelayMillis(0); settings.setOperationRandomMaxDelayMillis(0);
+            settings.setMouseMoveMinSteps(1); settings.setMouseMoveMaxSteps(1);
+            ReflectionTestUtils.setField(browser, "page", page);
+            ReflectionTestUtils.setField(browser, "config", settings);
+            ReflectionTestUtils.setField(browser, "injectedScript", ConcurrentHashMap.<String>newKeySet());
+            AppConfig config = new AppConfig();
+            JdUnionPromotionTask task = new JdUnionPromotionTask(config, new BrowserProfileManager(config),
+                    new CrawlEntryService(new BrowserPreflightService()), new ObjectMapper());
+            // Same shape as the Union page's Card component: under the price and the tags comes a shop row that
+            // carries the shop name in its title attribute and in the link text, next to the promote buttons.
+            String buttons = "<div><button class=\"el-button card-button\">我要推广</button>"
+                    + "<button class=\"el-button card-button fr\">一键领链</button></div>";
+            String card = """
+                    <style>body{font:14px sans-serif;margin:0}#app{display:flex}aside{width:200px;padding:20px}
+                    .card.search-card{margin:30px;width:600px;min-height:400px}
+                    .imgbox{display:block;width:520px;height:220px;background:#eee}
+                    .shop-detail{display:flex;justify-content:space-between;align-items:center;padding:8px 0}
+                    .card-button{padding:8px 14px}</style>
+                    <div id="app"><aside><div class="el-submenu__title"><span class="bolder">我要推广</span></div></aside>
+                    <div class="card-box"><div class="card search-card">
+                      <a class="imgbox" href="https://item.jd.com/100010923570.html" target="_blank">
+                        <img class="goods-img" width="520" height="220" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a>
+                      <p class="two"><a href="https://item.jd.com/100010923570.html" target="_blank"
+                        title="易下开塞露（含甘油）20ml*10支/盒 便秘孕妇儿童老人 润肠通便肠道健康">易下开塞露（含甘油）20ml*10支/盒 便秘孕妇儿童老人 润肠通便肠道健康</a></p>
+                      <p class="three clearfix"><span class="real-price"><span class="price-text">到手价</span>￥8.9</span></p>
+                      <div class="sku-tag-list"><span>佣金比例2.3%</span></div>
+                      <!--SHOP_ROW-->
+                    </div></div></div>
+                    """;
+            String[][] cases = {
+                    // shopId present: the name is a router-link
+                    {"京东大药房", "<div class=\"shop-detail\" title=\"京东大药房\"><span class=\"left\"><i class=\"el-icon-goods\"></i>"
+                            + "<a href=\"#/proManager/shopPromotionDetail?shopId=1&amp;shopName=京东大药房\">京东大药房</a></span>"
+                            + buttons + "</div>"},
+                    // no title attribute: read the text on the left
+                    {"京东自营", "<div class=\"shop-detail\"><span class=\"left\"><i class=\"el-icon-goods\"></i>"
+                            + "<span>京东自营</span></span>" + buttons + "</div>"},
+                    // the page's own placeholder when the interface gives no shop name is not a shop
+                    {"", "<div class=\"shop-detail\"><span class=\"left\"><i class=\"el-icon-goods\"></i>"
+                            + "<span>京东好货</span></span>" + buttons + "</div>"},
+                    // a card without the shop row keeps the old shop-name keyword rule
+                    {"KANS韩束京东自营旗舰店", "<span>KANS韩束京东自营旗舰店</span>" + buttons}
+            };
+            for (String[] expected : cases) {
+                page.setContent(card.replace("<!--SHOP_ROW-->", expected[1]));
+                ProductInfoDto info = ReflectionTestUtils.invokeMethod(task, "readProductInfo", browser, "100010923570");
+                assertNotNull(info, () -> page.content());
+                assertEquals(expected[0], info.getStoreName(), () -> page.content());
+                assertEquals("https://item.jd.com/100010923570.html", info.getProductLink());
+                assertEquals("8.9", info.getPrice());
+                assertEquals("2.3%", info.getCommissionRate());
+                List<JdUnionProductItem> items = ReflectionTestUtils.invokeMethod(task, "readPromotionCards", browser, 5);
+                assertEquals(1, items.size());
+                assertEquals(expected[0], items.get(0).getStoreName());
+            }
         }
     }
 }

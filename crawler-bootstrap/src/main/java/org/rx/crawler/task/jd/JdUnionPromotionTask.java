@@ -67,6 +67,19 @@ public class JdUnionPromotionTask  implements CustomCrawlTask<PromotionUrlReques
     private static final String SEARCH_TASK_TYPE = "jdUnionSearchProducts";
     private static final String ORDERS_TASK_TYPE = "getPromotionOrders";
     private static final String PRIMARY_PROMOTE_SELECTOR = "[data-rx-jd-primary-promote='1']";
+    /**
+     * 联盟商品卡片底部的店铺行（页面 Card 组件）：
+     * {@code <div class="shop-detail" title="店铺名"><span class="left"><i/>店铺名</span>按钮区</div>}。
+     * title 属性就是接口给的店铺名；没有 title 时读左侧文字。「京东好货」是页面在没有店铺名时的占位，不当成店铺。
+     * 使用它的脚本要先定义 norm()。
+     */
+    private static final String UNION_CARD_SHOP_SCRIPT = "function shopName(card){" +
+            "var root=card.closest&&card.closest('.card')?card.closest('.card'):card;" +
+            "var box=root.querySelector('.shop-detail');if(!box){return '';}" +
+            "var t=norm(box.getAttribute('title')||'');if(t){return t;}" +
+            "var left=box.querySelector('.left');if(!left){return '';}" +
+            "var clone=left.cloneNode(true);clone.querySelectorAll('i,svg,img').forEach(function(e){e.remove();});" +
+            "t=norm(clone.textContent||'');return /^京东好货$/.test(t)?'':t;}";
     private static final Pattern SEARCH_RESULT_COUNT_PATTERN = Pattern.compile("所有结果\\s*共\\s*(\\d+)\\s*件商品");
     private static final DateTimeFormatter DEBUG_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS");
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd");
@@ -551,9 +564,11 @@ public class JdUnionPromotionTask  implements CustomCrawlTask<PromotionUrlReques
                 "var rateM=raw.match(/佣金比例[:：]?\\s*([0-9.]+%)/);" +
                 "var img=card.querySelector('img');" +
                 "var image=img?(img.currentSrc||img.getAttribute('data-src')||img.src||''):'';" +
-                "var store='';var nodes=card.querySelectorAll('a,span');" +
+                UNION_CARD_SHOP_SCRIPT +
+                "var store=shopName(card);if(!store){var nodes=card.querySelectorAll('a,span');" +
                 "for(var s=0;s<nodes.length;s++){var st=text(nodes[s]);" +
                 "if(st&&st.length<=50&&/旗舰店|专卖店|官方|店铺|专区|店$/.test(st)&&st.indexOf('我要推广')<0){store=st;break;}}" +
+                "}" +
                 "out.push({skuId:sku,productName:name,productLink:link,price:priceM?priceM[1]:''," +
                 "priceText:raw,commissionRate:rateM?rateM[1]:'',storeName:store,imageUrl:image});}" +
                 "return out;";
@@ -3267,9 +3282,12 @@ public class JdUnionPromotionTask  implements CustomCrawlTask<PromotionUrlReques
                 "var score=t.length;if(/item\\.jd\\.com|\\.jd\\.com/.test(href)&&!/proManager/.test(href)){score+=80;}" +
                 "if(kw&&href.indexOf(kw)>=0){score+=1000;}" +
                 "if(score>nameScore){name=t;nameScore=score;link=href;}}" +
-                "var store='';var storeNodes=Array.prototype.slice.call(card.querySelectorAll('a,span,div'));for(var s=0;s<storeNodes.length;s++){var se=storeNodes[s],st=text(se);" +
+                UNION_CARD_SHOP_SCRIPT +
+                "var store=shopName(card);" +
+                "if(!store){var storeNodes=Array.prototype.slice.call(card.querySelectorAll('a,span,div'));for(var s=0;s<storeNodes.length;s++){var se=storeNodes[s],st=text(se);" +
                 "if(!visible(se)||!st||st==='我要推广'||st==='一键领链'){continue;}" +
                 "if(/旗舰店|专卖店|店$|店铺|官方|专区/.test(st)&&st.length<=50){store=st;}}" +
+                "}" +
                 "return {" +
                 "imageUrl: bestImage(card)," +
                 "productName: name || extract(card,/([\\u4e00-\\u9fa5A-Za-z0-9【】\\(\\)\\[\\]\\-_.+·\\s]{6,120})/)," +
