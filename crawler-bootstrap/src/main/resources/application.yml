@@ -171,11 +171,18 @@ app:
       notifyEndHour: 23
       notifyEnabled: false
       broadcast:
-        enabled: false
+        # 降价事件 POST 给 fanli（xiaofan-fanli-bootstrap），由它通知管理员和关注过、买过的用户。
+        enabled: true
         workerThreads: 2
         httpTimeoutSeconds: 5
         retentionDays: 7
-        subscribers: []
+        subscribers:
+          - id: xiaofan
+            # ownerIds 为空不投递；"*" 匹配所有调用方的关注
+            ownerIds: ["*"]
+            url: https://f-li.cn/api/webhook/price-drop
+            # 密钥取运行账号的用户级环境变量，和 fanli 的 app.media.priceWatchWebhookSecret 一致；没配时不带签名
+            signingSecretEnv: XIAOFAN_PRICE_WEBHOOK_SECRET
     chrome:
       # 空 = %LOCALAPPDATA%\rx-mimic\chrome\<profileName>。登录、测试、服务共用。
       # 要换目录再显式写绝对路径，不要写回项目里的 ./data/chrome。

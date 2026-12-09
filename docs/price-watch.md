@@ -70,13 +70,20 @@ app:
       notifyEndHour: 23
       notifyEnabled: false
       broadcast:
-        enabled: false
+        enabled: true
         retentionDays: 7
+        subscribers:
+          - id: xiaofan
+            ownerIds: ["*"]
+            url: https://f-li.cn/api/webhook/price-drop
+            signingSecretEnv: XIAOFAN_PRICE_WEBHOOK_SECRET
 ```
 
 后台检查在现有 Chrome 上串行执行，内部 action 是 `priceRefresh`。缓存命中不再打开页面。当天是否已经采集用进程内布隆过滤器，重启后可能重复采一次。
 
-降价默认至少下降 3% 且至少 1 元，15 分钟后用库里的候选复核。通知默认关闭。邮件和广播只带数字 ID、商品直达地址和价格，不带推广材料。广播接收方写在 `priceWatch.broadcast.subscribers`，没有单独的订阅 REST。
+降价默认至少下降 3% 且至少 1 元，15 分钟后用库里的候选复核。邮件通知默认关闭，降价广播默认开启，接收方是 fanli（`POST /api/webhook/price-drop`，由它通知管理员和用户）。邮件和广播只带数字 ID、商品直达地址和价格，不带推广材料。广播接收方写在 `priceWatch.broadcast.subscribers`，没有单独的订阅 REST；`ownerIds` 为空不投递。
+
+签名密钥不进仓库：`signingSecretEnv` 指向运行账号（AnZhi）的用户级环境变量，值和 fanli 的 `app.media.priceWatchWebhookSecret` 一致。环境变量没配时请求不带签名，fanli 那边密钥也为空就不验签。订阅者写在 jar 内的 `application.yml`，安智的 `application-prod.yml` 没有覆盖它。
 
 登录或滑块失败达到当天阈值后返回 `RISK_STOP`，并停止该平台后续商品访问。访问超限是 `DAILY_VISIT_LIMIT`。窗口外是 `VISIT_WINDOW_CLOSED`。
 
