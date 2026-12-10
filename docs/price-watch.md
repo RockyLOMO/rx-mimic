@@ -90,7 +90,7 @@ app:
 部署后的商品抽查脚本：
 
 ```powershell
-python deploy/app-crawler/verify_products.py --access-file D:/home/.envKeys/rx-mimic-access.json
+python deploy/app-crawler/verify_products.py --access-file D:/home/.envKeys/rx-mimic.json
 ```
 
 可加 `--platform jd` 或 `--platform tb`。凭据只从本机文件读。
