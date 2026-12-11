@@ -20,6 +20,7 @@ public class StealthSelfAuditTest {
         p.put("webdriverEnumerable", true);
         p.put("customGlobals", List.of());
         p.put("customSleep", false);
+        p.put("rxMarkerAttrs", 0);
         p.put("replaceAllNative", true);
         p.put("addEventListenerNative", true);
         p.put("pluginArrayNative", true);
@@ -92,11 +93,28 @@ public class StealthSelfAuditTest {
     }
 
     @Test
+    public void legacyDomMarkerNamespaceIsBlocking() {
+        Map<String, Object> p = cleanProbe();
+        p.put("rxMarkerAttrs", 3);
+        Map<String, Object> result = StealthSelfAudit.evaluate(p);
+        assertFalse(Boolean.TRUE.equals(result.get("passed")), "页面上残留 data-rx-* 必须否决");
+        assertTrue(String.valueOf(result.get("report")).contains("no data-rx-* dom markers"));
+    }
+
+    @Test
+    public void probeScriptMustNotCarryLegacyNamespaceLiteral() {
+        // 探针走 browser.executeScript，整串 data-rx- 字面量会被 DomMarker 改写成当前会话前缀，
+        // 于是它数的是「自己刚打的标记」，永远为 0，检查形同虚设。
+        assertFalse(StealthSelfAudit.PROBE_SCRIPT.contains(DomMarker.LEGACY_PREFIX),
+                "探针里不得出现连续的 data-rx- 字面量，需拆开拼接");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     public void reportContainsOneLinePerCheck() {
         Map<String, Object> result = StealthSelfAudit.evaluate(cleanProbe());
         List<Map<String, Object>> checks = (List<Map<String, Object>>) result.get("checks");
-        assertEquals(11, checks.size());
+        assertEquals(12, checks.size());
         String report = String.valueOf(result.get("report"));
         assertEquals(checks.size() + 1, report.split("\\R").length);
     }

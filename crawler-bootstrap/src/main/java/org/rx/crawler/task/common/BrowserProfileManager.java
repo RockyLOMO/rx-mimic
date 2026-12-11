@@ -292,6 +292,17 @@ public class BrowserProfileManager {
             try {
                 activeBrowsers.remove(browser);
 
+                // 标签默认不关，任务收尾时把本次打在 DOM 上的定位标记清掉，
+                // 不给站点侧风控脚本留「空闲期扫 DOM 就能看到我方命名空间」的机会。
+                try {
+                    int scrubbed = browser.scrubDomMarkers();
+                    if (scrubbed > 0) {
+                        log.info("Scrubbed {} dom marker attributes before release, profile={}", scrubbed, profileName);
+                    }
+                } catch (Exception e) {
+                    log.debug("Scrub dom markers on release ignored, profile={}, error={}", profileName, e.getMessage());
+                }
+
                 try {
                     browser.saveCookies(false);
                 } catch (Exception e) {

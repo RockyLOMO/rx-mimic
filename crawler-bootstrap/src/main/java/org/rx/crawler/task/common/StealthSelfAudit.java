@@ -28,12 +28,18 @@ public final class StealthSelfAudit {
             + "if(/^__rx|^_rx$|^__pw|^__playwright|^cdc_|^_selenium|^callPhantom|^__nightmare|^domAutomation/i.test(n)){custom.push(n);}}"
             + "var wd=Object.getOwnPropertyDescriptor(Navigator.prototype,'webdriver');"
             + "var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone;}catch(e){}"
+            + "var rxMarkers=0;try{var all=document.querySelectorAll('*');"
+            + "for(var i=0;i<all.length;i++){var at=all[i].attributes;"
+            // 拆成两段拼接：探针本身也走 executeScript，整串字面量会被 DomMarker 改写成
+            // 当前会话前缀，那样就变成「数自己刚打的新标记」，永远为 0，检查形同虚设。
+            + "for(var j=0;j<at.length;j++){if(at[j].name.indexOf('data-'+'rx-')===0){rxMarkers++;}}}}catch(e){}"
             + "return {"
             + "webdriver:navigator.webdriver,"
             + "webdriverGetterNative:!!wd&&nativeCode(wd.get),"
             + "webdriverEnumerable:!!wd&&wd.enumerable===true,"
             + "customGlobals:custom,"
             + "customSleep:typeof window.sleep!=='undefined',"
+            + "rxMarkerAttrs:rxMarkers,"
             + "replaceAllNative:nativeCode(String.prototype.replaceAll),"
             + "addEventListenerNative:nativeCode(window.addEventListener),"
             + "pluginArrayNative:(typeof PluginArray!=='undefined')&&(navigator.plugins instanceof PluginArray),"
@@ -106,6 +112,10 @@ public final class StealthSelfAudit {
         add(checks, "no custom globals", list(probe, "customGlobals").isEmpty()
                         && !bool(probe, "customSleep", false),
                 "globals=" + list(probe, "customGlobals") + ", window.sleep=" + probe.get("customSleep"), true);
+        // 定位标记命名空间必须已被 DomMarker 收口：页面上出现 data-rx-* 字面量，
+        // 等于把「我方自动化链路」四个字写在 DOM 上，站点一条 MutationObserver 就能钉死。
+        add(checks, "no data-rx-* dom markers", num(probe, "rxMarkerAttrs", 0) == 0,
+                "markerAttrs=" + probe.get("rxMarkerAttrs"), true);
         add(checks, "native builtins intact", bool(probe, "replaceAllNative", false)
                         && bool(probe, "addEventListenerNative", false),
                 "replaceAll=" + probe.get("replaceAllNative")

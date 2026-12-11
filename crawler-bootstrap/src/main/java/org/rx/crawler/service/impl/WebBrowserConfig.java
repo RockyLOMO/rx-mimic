@@ -21,6 +21,14 @@ public class WebBrowserConfig {
     private String fingerprintStealthScriptPath = "/static/js/stealth.min.js";
     private String fingerprintCheckUrl = "https://bot.sannysoft.com/";
     private boolean fingerprintHeadless = false;
+    /**
+     * 有头模式下是否仍注入 {@code chrome-fingerprint.js}。默认 false。
+     *
+     * <p>有头真机 Chrome 上该脚本基本是 no-op，但会在 document start 枚举 window/document
+     * 属性并做一次 WebGL 渲染器探测——这是纯暴露面。默认不注入；仅当机器 WebGL 落到
+     * 软件渲染、需要其渲染器兜底补丁时才显式打开。</p>
+     */
+    private boolean fingerprintHeadedEnabled = false;
     private boolean fingerprintDiagnostics = false;
     private String playwrightChannel = "chrome";
     private String playwrightExecutablePath;

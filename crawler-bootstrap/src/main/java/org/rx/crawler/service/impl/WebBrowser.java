@@ -39,6 +39,7 @@ import org.rx.core.Strings;
 import org.rx.crawler.service.Browser;
 import org.rx.crawler.service.TabPrefetch;
 import org.rx.crawler.task.common.BehaviorPersona;
+import org.rx.crawler.task.common.DomMarker;
 import org.rx.crawler.task.common.SensitiveUrls;
 import org.rx.crawler.task.common.TaskTiming;
 import org.rx.crawler.dto.BrowserWindowRect;
@@ -145,6 +146,8 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
     private double mouseX = 160, mouseY = 120;
     /** 行为人格：与 Chrome profile 绑定，跨会话保持稳定，避免"每次都完全随机"本身成为指纹。 */
     private BehaviorPersona persona;
+    /** DOM 定位标记命名空间：把调用点写死的 data-rx-* 统一改写成按 profile 派生的随机前缀。 */
+    private volatile DomMarker domMarker;
     /** 首次移动前把虚拟光标落在本页视口内的随机点，避免每次会话都从固定 (160,120) 起手。 */
     private boolean cursorSeeded;
     private static final int MAX_CAPTURED_RESPONSES = 8;
@@ -210,6 +213,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
     private void createChromeContext() {
         String userDataPath = resolveUserDataPath();
         this.persona = BehaviorPersona.derive(userDataPath);
+        this.domMarker = DomMarker.derive(userDataPath);
         // 语言/时区：配置为空则不覆盖，交给本机 Chrome + profile + 系统设置（最像真人）。
         // 仅当配置显式指定时才 setLocale / --lang / Accept-Language。
         boolean localeForced = !Strings.isEmpty(config.getLocale());
@@ -303,9 +307,10 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         if (maximized) {
             maximize();
         }
-        log.info("Playwright chrome started, profile={}, channel={}, headless={}, humanInput={}, adversary={}, persona=[{}], localeForced={}, locale={}, timezoneForced={}, timezone={}, chromeVersion={}",
+        log.info("Playwright chrome started, profile={}, channel={}, headless={}, humanInput={}, adversary={}, persona=[{}], domMarker=[{}], localeForced={}, locale={}, timezoneForced={}, timezone={}, chromeVersion={}",
                 userDataPath, config.getPlaywrightChannel(), isHeadless(), config.isHumanInputEnabled(),
                 isRawAdversary() ? "RAW" : "HARDENED", persona == null ? "none" : persona.summary(),
+                domMarker().summary(),
                 localeForced, locale, timezoneForced, timezoneId,
                 chromeInstall == null ? "" : chromeInstall.getVersion());
     }
@@ -491,8 +496,19 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
             return;
         }
 
+        boolean headless = isHeadless();
+        if (!headless && !isChromeFingerprintHeadedEnabled()) {
+            // 有头真机 Chrome 上 chrome-fingerprint.js 几乎全是 no-op（window.chrome / plugins / 视口
+            // 原生就在，webdriver 已被 --disable-blink-features=AutomationControlled 还原），
+            // 但它在 document start 一定会做两件可见的事：枚举 window/document 全部属性，
+            // 以及 createElement('canvas') + getContext('webgl') + getParameter 探测渲染器。
+            // 页面只要 hook 一下 getContext，就能看到「零交互时刻的 WebGL 探测」。
+            // 减法比补丁安全：默认有头模式不再注入，需要时用 fingerprintHeadedEnabled 显式打开。
+            log.info("Skip fingerprint preload in headed mode, fingerprintHeadedEnabled=false, script={}", config.getFingerprintScriptPath());
+            return;
+        }
+
         try {
-            boolean headless = isHeadless();
             String script = buildFingerprintPreloadScript(headless);
             context.addInitScript(script);
             fingerprintScriptsRegistered = true;
@@ -596,6 +612,17 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
 
     private boolean isChromeFingerprintDiagnostics() {
         return Boolean.parseBoolean(System.getProperty("app.browser.fingerprintDiagnostics", String.valueOf(config.isFingerprintDiagnostics())));
+    }
+
+    /**
+     * 有头模式下是否仍注入 chrome-fingerprint.js。默认 false（只做减法）。
+     *
+     * <p>例外：机器没有可用 GPU、WebGL 落到 SwiftShader/llvmpipe 软件渲染时，脚本里的
+     * 渲染器兜底补丁才有意义；这种环境应显式打开本开关，而不是全局常开。</p>
+     */
+    private boolean isChromeFingerprintHeadedEnabled() {
+        return Boolean.parseBoolean(System.getProperty("app.browser.fingerprintHeadedEnabled",
+                String.valueOf(config.isFingerprintHeadedEnabled())));
     }
 
     private boolean isHeadless() {
@@ -818,7 +845,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         checkNotClosed();
         require(attrArgs, attrArgs.length > 0);
 
-        String attrName = attrArgs[0], attrVal = attrArgs.length > 1 ? attrArgs[1] : null;
+        String attrName = domMarker().rewrite(attrArgs[0]), attrVal = attrArgs.length > 1 ? attrArgs[1] : null;
         List<String> values = new ArrayList<String>();
         for (Locator locator : findElements(selector, false)) {
             if (attrVal != null) {
@@ -1031,7 +1058,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
             return;
         }
 
-        currentFrame().evaluate("() => {\n" + script + "\n}");
+        currentFrame().evaluate("() => {\n" + domMarker().rewrite(script) + "\n}");
         injectedScript.add(script);
     }
 
@@ -1043,9 +1070,13 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         // 严禁向页面主世界注入任何工具库 / 自定义全局 / 原型覆盖：
         // 自定义全局一行 typeof 就能查出来，覆盖原生 builtin 会让 toString 失去 [native code]。
         // 历史遗留的主世界工具库已整体删除，全仓调用点只用原生 JS，无任何功能依赖。
+        // 标记属性名同样要收口：正文与参数里的 data-rx-* 一律改写成当前 profile 的随机前缀，
+        // 避免「我方命名空间字符串」被站点一条 MutationObserver 钉死。
+        String payloadScript = domMarker().rewrite(script);
+        Object[] payloadArgs = domMarker().rewriteArgs(args);
         try {
-            Object result = currentFrame().evaluate("(payload) => (function() {\n" + script + "\n}).apply(null, payload)",
-                    java.util.Arrays.asList(args));
+            Object result = currentFrame().evaluate("(payload) => (function() {\n" + payloadScript + "\n}).apply(null, payload)",
+                    payloadArgs == null ? java.util.Collections.emptyList() : java.util.Arrays.asList(payloadArgs));
             return (T) result;
         } catch (PlaywrightException e) {
             throw new InvalidException("ScriptContent:\n{}\n\n{}", script, e.getMessage(), e);
@@ -1389,6 +1420,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         if (Strings.isEmpty(selector)) {
             return false;
         }
+        selector = domMarker().rewrite(selector);
         double ratio = Math.max(0.1, Math.min(0.9, viewportRatio));
         try {
             Locator locator = findElement(selector, false);
@@ -1528,6 +1560,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
     public synchronized Map<String, Object> locateInFrames(String selector) {
         org.rx.crawler.task.common.TaskCancellation.check();
         checkNotClosed();
+        selector = domMarker().rewrite(selector);
         for (Frame frame : page.frames()) {
             ElementHandle handle;
             try {
@@ -1561,6 +1594,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         if (Strings.isEmpty(selector)) {
             return null;
         }
+        selector = domMarker().rewrite(selector);
         Map<String, Object> best = null;
         double bestWidth = Double.MAX_VALUE;
         for (Frame frame : page.frames()) {
@@ -1601,6 +1635,8 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         if (Strings.isEmpty(selector) || Strings.isEmpty(attributeName)) {
             return null;
         }
+        selector = domMarker().rewrite(selector);
+        attributeName = domMarker().rewrite(attributeName);
         for (Frame frame : page.frames()) {
             ElementHandle handle;
             try {
@@ -1634,6 +1670,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
     public synchronized byte[] screenshotInFrames(String selector) {
         org.rx.crawler.task.common.TaskCancellation.check();
         checkNotClosed();
+        selector = domMarker().rewrite(selector);
         for (Frame frame : page.frames()) {
             ElementHandle handle;
             try {
@@ -1716,6 +1753,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         if (Strings.isEmpty(selector) || text == null) {
             return false;
         }
+        selector = domMarker().rewrite(selector);
         for (Frame frame : page.frames()) {
             Locator locator;
             int count;
@@ -1768,6 +1806,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         if (Strings.isEmpty(anchorSelector) || text == null) {
             return false;
         }
+        anchorSelector = domMarker().rewrite(anchorSelector);
         String inputs = "input[type='text'],input[type='tel'],input[type='number'],input:not([type])";
         for (Frame frame : page.frames()) {
             Locator anchors;
@@ -1921,6 +1960,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
         if (Strings.isEmpty(selector)) {
             return false;
         }
+        selector = domMarker().rewrite(selector);
         for (Frame frame : page.frames()) {
             Locator locator;
             int count;
@@ -2494,6 +2534,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
     }
 
     private boolean jsScrollToElement(String selector, double viewportRatio) {
+        selector = domMarker().rewrite(selector);
         Object ok = currentFrame().evaluate("(args) => {" +
                 "var el=document.querySelector(args[0]),ratio=args[1];if(!el){return false;}" +
                 "var root=document.scrollingElement||document.documentElement;" +
@@ -2553,6 +2594,7 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> readScrollMetrics(String selector, double viewportRatio) {
+        selector = domMarker().rewrite(selector);
         Object value = currentFrame().evaluate("(args) => {" +
                 "var selector=args[0],ratio=args[1],el=document.querySelector(selector);" +
                 "if(!el){return {exists:false};}" +
@@ -2582,7 +2624,65 @@ public final class WebBrowser extends Disposable implements Browser, EventPublis
     }
 
     private String toPlaywrightSelector(String selector) {
-        return Strings.startsWith(selector, "/") ? "xpath=" + selector : selector;
+        String rewritten = domMarker().rewrite(selector);
+        return Strings.startsWith(rewritten, "/") ? "xpath=" + rewritten : rewritten;
+    }
+
+    /**
+     * DOM 标记命名空间。正常路径在 {@link #createChromeContext()} 里按 profile 目录派生；
+     * 这里保留惰性兜底，保证未走完整构造的壳实例（单测）也不会 NPE。
+     */
+    private DomMarker domMarker() {
+        DomMarker marker = domMarker;
+        if (marker == null) {
+            synchronized (this) {
+                marker = domMarker;
+                if (marker == null) {
+                    marker = DomMarker.derive(config == null ? null : config.getProfileDataPath());
+                    domMarker = marker;
+                }
+            }
+        }
+        return marker;
+    }
+
+    /**
+     * 清掉本会话打在 DOM 上的定位标记，返回实际移除的属性个数。
+     *
+     * <p>标记本身是「JS 打点 → 原生点击」模式的必要产物，但不该在任务结束后继续留在页面上：
+     * 标签默认不关（closeBrowserAfterTask=false），站点侧的风控脚本随时可能在空闲期扫一遍 DOM。
+     * 只删本会话登记过的属性名，不做全树扫描；覆盖全部标签（含后台预取标签）；失败只记 debug，
+     * 不影响任务收尾。</p>
+     */
+    public synchronized int scrubDomMarkers() {
+        String script = domMarker().scrubScript();
+        if (Strings.isEmpty(script) || context == null) {
+            return 0;
+        }
+        int removed = 0;
+        List<Page> pages;
+        try {
+            pages = context.pages();
+        } catch (RuntimeException e) {
+            log.debug("Scrub dom markers skipped, context unavailable, error={}", e.getMessage());
+            return 0;
+        }
+        for (Page candidate : pages) {
+            try {
+                if (candidate.isClosed()) {
+                    continue;
+                }
+                Object value = candidate.mainFrame().evaluate(
+                        "(payload) => (function() {\n" + script + "\n}).apply(null, payload)",
+                        java.util.Collections.emptyList());
+                if (value instanceof Number) {
+                    removed += ((Number) value).intValue();
+                }
+            } catch (RuntimeException e) {
+                log.debug("Scrub dom markers skipped on a tab, error={}", e.getMessage());
+            }
+        }
+        return removed;
     }
 
     /**
